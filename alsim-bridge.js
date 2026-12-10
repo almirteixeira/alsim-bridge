@@ -226,9 +226,6 @@
         reply(m, P.TYPE.ERROR, { code: 'bad_path', message: 'duration inválida (0 < d ≤ 600 s)' });
         return;
       }
-      if (pl.inputs && typeof pl.inputs === 'object') {
-        Object.keys(pl.inputs).forEach((k) => { bridge.inputs[k] = pl.inputs[k]; });
-      }
       let ctrlFn = null;
       if (pl.controller && pl.controller.expr) {
         try {
@@ -246,6 +243,11 @@
       }
 
       if (s._running && typeof s.stopRealtime === 'function') s.stopRealtime();
+      // volta aos estados iniciais do grafo (ex.: θ₀=0,5) — senão começa do zero e não balança
+      try { s.reset(); } catch (e) { /* motor sem reset */ }
+      if (pl.inputs && typeof pl.inputs === 'object') {
+        Object.keys(pl.inputs).forEach((k) => { bridge.inputs[k] = pl.inputs[k]; });
+      }
 
       const dt = (typeof TIME_STEP !== 'undefined' && TIME_STEP > 0) ? TIME_STEP : 0.01;
       const n = Math.min(Math.ceil(duration / dt), 60000);
