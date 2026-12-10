@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Controle — Pêndulo Invertido (AlSim remoto)</title>
+<title>Controle — Pêndulo (AlSim remoto)</title>
 <style>
   :root { color-scheme: dark; }
   * { box-sizing: border-box; }
@@ -42,37 +42,47 @@
   <div class="row"><span><span id="dot-relay" class="dot"></span>Relay</span><b id="st-relay">—</b></div>
   <div class="row"><span><span id="dot-sim" class="dot"></span>AlSim</span><b id="st-sim">—</b></div>
   <div class="row"><span>Sala</span><b id="st-room">—</b></div>
-  <div class="row"><span>t (sim)</span><b id="st-t">—</b></div>
+  <div class="row"><span>t (simulação)</span><b id="st-t">—</b></div>
+  <div class="row"><span>t (parede)</span><b id="st-wall">—</b></div>
+  <div class="row"><span>Passos</span><b id="st-steps">0</b></div>
+
+  <h2>Relógio (controlado aqui)</h2>
+  <label>Velocidade = <b id="lbl-rate">60</b> passos/s</label>
+  <input id="rate" type="range" min="5" max="200" step="5" value="60">
+  <label class="check-label" style="display:flex;gap:8px;align-items:center;margin-top:10px">
+    <input id="chk-running" type="checkbox" checked style="accent-color:#22c55e">
+    <span>Simulação rodando (este laço dirige o AlSim)</span>
+  </label>
 
   <h2>Controlador PD &nbsp;u = −kp·θ − kd·ω</h2>
-  <label>kp = <b id="lbl-kp">3.0</b></label>
-  <input id="kp" type="range" min="0" max="10" step="0.1" value="3">
-  <label>kd = <b id="lbl-kd">2.0</b></label>
-  <input id="kd" type="range" min="0" max="10" step="0.1" value="2">
+  <label>kp = <b id="lbl-kp">1.5</b></label>
+  <input id="kp" type="range" min="0" max="10" step="0.1" value="1.5">
+  <label>kd = <b id="lbl-kd">0.8</b></label>
+  <input id="kd" type="range" min="0" max="10" step="0.1" value="0.8">
   <label>Ganho do atuador k (setParam no AlSim) = <b id="lbl-k">1.0</b></label>
   <input id="kgain" type="range" min="0.1" max="3" step="0.1" value="1">
 
-  <button id="btn-reset" disabled>reset() no AlSim</button>
-  <button id="btn-step" class="secondary" disabled>⏭ Avançar 1 passo (lockstep)</button>
-  <button id="btn-stop" class="secondary" disabled>Parar envio de u</button>
-  <p class="hint">O cálculo de u roda <b>nesta página</b>; a física roda na aba do AlSim.</p>
+  <button id="btn-reset" disabled>reset() + recomeçar do ângulo inicial</button>
+  <button id="btn-step" class="secondary" disabled>⏭ Avançar 1 passo manual</button>
+  <button id="btn-stop" class="secondary" disabled>u = 0 (só balança)</button>
+  <p class="hint">O laço, o relógio de simulação e o cálculo de u rodam <b>nesta página</b>. O AlSim só executa <code>step()</code> quando esta página manda — sem play.</p>
 </aside>
 
 <main class="panel">
-  <h1>θ (rad) — últimos 3 s</h1>
+  <h1>θ (rad) — histórico recente</h1>
   <canvas id="chart" width="640" height="220"></canvas>
   <div class="row" style="margin-top:10px">
     <span>θ = <b class="big" id="st-theta">—</b></span>
     <span>ω = <b class="big" id="st-omega">—</b></span>
     <span>u = <b class="big" id="u-val">—</b></span>
   </div>
-  <p class="hint">Se θ divergir, baixe kp/kd ou verifique se o gráfico está rodando no AlSim (play).</p>
+  <p class="hint">Pêndulo normal: θ=0 é o repouso (pendurado). Solto com θ₀=0.5 rad ele balança; o PD amortecia até parar.</p>
 </main>
 
 <aside class="panel">
   <h1>Pêndulo</h1>
   <canvas id="pend" width="270" height="340"></canvas>
-  <p class="hint">Estado exibido vem dos outflags <code>theta</code> e <code>omega</code> do AlSim.</p>
+  <p class="hint">Estado vem dos outflags <code>theta</code>/<code>omega</code> do AlSim, um <code>step()</code> por vez.</p>
 </aside>
 
 <script src="../protocolo.js"></script>
@@ -86,13 +96,66 @@
 
   let client = null;
   let sending = true;
-  let kp = 3, kd = 2;
-  let t = 0, theta = 0, omega = 0, u = 0;
+  let stepping = false;   // loop lockstep: esta página dirige o tempo do AlSim
+  let stepTimer = null;
+  let rateHz = 60;        // passos por segundo (tempo de simulação por hora de parede)
+  let wallStart = 0;      // epoch do início do laço (tempo de parede)
+  let steps = 0;
+  let kp = 1.5, kd = 0.8;
+  let t = 0, theta = 0.5, omega = 0, u = 0;
   const hist = [];
 
   const $ = (id) => document.getElementById(id);
 
   function setDot(id, cls) { $(id).className = 'dot' + (cls ? ' ' + cls : ''); }
+
+  function wallSec() {
+    if (!wallStart) return 0;
+    return (Date.now() - wallStart) / 1000;
+  }
+
+  function applyState(s) {
+    t = s.t || 0;
+    theta = (s.outputs && s.outputs.theta) || 0;
+    omega = (s.outputs && s.outputs.omega) || 0;
+    if (typeof s.inputs === 'object' && s.inputs && s.inputs.u !== undefined) u = s.inputs.u;
+    steps++;
+    hist.push(theta);
+    if (hist.length > 400) hist.shift();
+    render();
+  }
+
+  // Loop lockstep: um passo por vez, com o u calculado aqui.
+  // O AlSim só executa o sim.step() — sem precisar de play.
+  function stepLoop() {
+    if (!client || !stepping) return;
+    const uu = sending ? (-kp * theta - kd * omega) : 0;
+    u = uu;
+    const t0 = Date.now();
+    client.step({ u: uu }).then((s) => {
+      applyState(s);
+      // mantém a taxa de passos/s configurada (tempo de simulação ← este relógio)
+      const elapsed = Date.now() - t0;
+      const delay = Math.max(0, Math.round(1000 / rateHz - elapsed));
+      stepTimer = setTimeout(stepLoop, delay);
+    }).catch(() => {
+      stepTimer = setTimeout(stepLoop, 250); // relay caiu — tenta de novo
+    });
+  }
+
+  function startLoop() {
+    if (stepping) return;
+    stepping = true;
+    if (!wallStart) wallStart = Date.now();
+    $('chk-running').checked = true;
+    stepLoop();
+  }
+
+  function stopLoop() {
+    stepping = false;
+    $('chk-running').checked = false;
+    if (stepTimer) { clearTimeout(stepTimer); stepTimer = null; }
+  }
 
   // ---------- conexão ----------
   async function connect() {
@@ -117,44 +180,54 @@
       $('st-sim').textContent = p.sim ? 'conectado' : 'ausente';
     });
 
-    client.onState((s) => {
-      t = s.t || 0;
-      theta = (s.outputs && s.outputs.theta) || 0;
-      omega = (s.outputs && s.outputs.omega) || 0;
-      hist.push(theta);
-      if (hist.length > 300) hist.shift();
-      if (sending) {
-        u = -kp * theta - kd * omega;
-        client.setInputs({ u: u }).catch(() => {});
-      }
-      render();
-    });
+    // estados empurrados pelo AlSim (se alguém der play lá) só atualizam a tela
+    client.onState((s) => { if (!stepping) applyState(s); });
+
+    startLoop();
   }
 
   // ---------- controles ----------
   $('kp').addEventListener('input', (e) => { kp = +e.target.value; $('lbl-kp').textContent = kp.toFixed(1); });
   $('kd').addEventListener('input', (e) => { kd = +e.target.value; $('lbl-kd').textContent = kd.toFixed(1); });
+  $('rate').addEventListener('input', (e) => {
+    rateHz = +e.target.value;
+    $('lbl-rate').textContent = String(rateHz);
+  });
+  $('chk-running').addEventListener('change', (e) => {
+    if (e.target.checked) startLoop();
+    else stopLoop();
+  });
   $('kgain').addEventListener('input', (e) => {
     const k = +e.target.value;
     $('lbl-k').textContent = k.toFixed(1);
     if (client) client.setParam('param:gU.k', k).catch(() => {});
   });
-  $('btn-reset').addEventListener('click', () => { if (client) client.reset().catch(() => {}); });
+  $('btn-reset').addEventListener('click', () => {
+    if (!client) return;
+    client.reset().catch(() => {});
+    hist.length = 0;
+    theta = 0.5; omega = 0; t = 0; u = 0; steps = 0;
+    wallStart = Date.now();
+    render();
+    if (!$('chk-running').checked) startLoop();
+  });
   $('btn-step').addEventListener('click', () => {
     if (!client) return;
-    // lockstep: envia u junto no passo; o bridge auto-pausa o tempo real do AlSim
+    stopLoop(); // modo manual: um clique = um passo
     const uu = sending ? (-kp * theta - kd * omega) : 0;
-    client.step({ u: uu }).catch(() => {});
+    client.step({ u: uu }).then(applyState).catch(() => {});
   });
   $('btn-stop').addEventListener('click', () => {
     sending = !sending;
-    $('btn-stop').textContent = sending ? 'Parar envio de u' : 'Retomar envio de u';
-    if (!sending && client) client.setInputs({ u: 0 }).catch(() => {});
+    $('btn-stop').textContent = sending ? 'u = 0 (só balança)' : 'Retomar PD';
+    if (!sending) u = 0;
   });
 
   // ---------- desenho ----------
   function render() {
     $('st-t').textContent = t.toFixed(2) + ' s';
+    $('st-wall').textContent = wallSec().toFixed(1) + ' s';
+    $('st-steps').textContent = String(steps);
     $('st-theta').textContent = theta.toFixed(3);
     $('st-omega').textContent = omega.toFixed(3);
     $('u-val').textContent = u.toFixed(2);
@@ -174,7 +247,7 @@
     ctx.lineWidth = 2;
     ctx.beginPath();
     hist.forEach((v, i) => {
-      const x = (i / (300 - 1)) * W;
+      const x = (i / Math.max(1, hist.length - 1)) * W;
       const y = H / 2 - (v / max) * (H / 2 - 8);
       i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
     });
@@ -188,16 +261,16 @@
     const c = $('pend'), ctx = c.getContext('2d');
     const W = c.width, H = c.height;
     ctx.clearRect(0, 0, W, H);
-    // Pêndulo INVERTIDO: θ=0 = reto para cima (posição instável do modelo sin(θ)+u)
-    const cx = W / 2, cy = H - 36, L = Math.min(200, H - 70);
-    // vertical de referência (para cima)
+    // Pêndulo normal: θ=0 = pendurado para baixo (repouso); modelo -sin(θ)+u
+    const cx = W / 2, cy = 42, L = Math.min(230, H - 80);
+    // vertical de referência (para baixo)
     ctx.strokeStyle = '#334155';
     ctx.setLineDash([4, 4]);
-    ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(cx, cy - L); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(cx, cy + L); ctx.stroke();
     ctx.setLineDash([]);
     // haste
     const x = cx + Math.sin(theta) * L;
-    const y = cy - Math.cos(theta) * L;
+    const y = cy + Math.cos(theta) * L;
     ctx.strokeStyle = '#f8fafc';
     ctx.lineWidth = 4;
     ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(x, y); ctx.stroke();

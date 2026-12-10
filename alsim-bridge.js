@@ -30,6 +30,8 @@
   const MIN_PUB_GAP_MS = 5;
 
   const bridge = {
+    room: ROOM,
+    relayUrl: relayOrigin,
     ws: null,
     welcomed: false,
     closed: false,

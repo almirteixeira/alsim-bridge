@@ -2,9 +2,9 @@
   "blocks": [
     { "id": "inU", "type": "inflag", "x": 40, "y": 230, "params": { "name": "u" } },
     { "id": "gU", "type": "gain", "x": 150, "y": 230, "params": { "k": 1 } },
-    { "id": "exprAcc", "type": "expression", "x": 290, "y": 210, "params": { "expr": "Math.sin(u0) + u1", "vars": "", "inputs": 2 } },
+    { "id": "exprAcc", "type": "expression", "x": 290, "y": 210, "params": { "expr": "-Math.sin(u0) + u1", "vars": "", "inputs": 2 } },
     { "id": "intW", "type": "integrator", "x": 470, "y": 130, "params": { "initial": 0 } },
-    { "id": "intTh", "type": "integrator", "x": 620, "y": 130, "params": { "initial": 0.1 } },
+    { "id": "intTh", "type": "integrator", "x": 620, "y": 130, "params": { "initial": 0.5 } },
     { "id": "outW", "type": "outflag", "x": 780, "y": 80, "params": { "name": "omega" } },
     { "id": "outTh", "type": "outflag", "x": 780, "y": 190, "params": { "name": "theta" } }
   ],
