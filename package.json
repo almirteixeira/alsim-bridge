@@ -1,0 +1,11 @@
+{
+  "name": "alsim-bridge",
+  "version": "0.1.0",
+  "description": "Lado browser do bridge do AlSim: alsim-client (página de controle) + alsim-bridge (plugin no simulador) + protocolo compartilhado",
+  "files": [
+    "protocolo.js",
+    "alsim-client.js",
+    "alsim-bridge.js"
+  ],
+  "license": "MIT"
+}
