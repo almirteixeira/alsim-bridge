@@ -55,6 +55,17 @@ async function main() {
           v: 1, id: m.id, type: 'state', room: m.room,
           payload: { t: 1.5, outputs: { theta: 0.3 }, inputs: (m.payload && m.payload.inputs) || {} }
         }));
+      } else if (m.type === 'run') {
+        // pré-simulação: devolve samples sintéticos
+        const dur = (m.payload && m.payload.duration) || 1;
+        sim.send(JSON.stringify({
+          v: 1, id: m.id, type: 'state', room: m.room,
+          payload: {
+            t: dur, outputs: { theta: 0, omega: 0 }, inputs: {},
+            meta: { mode: 'run', duration: dur },
+            samples: { t: [0, dur / 2, dur], theta: [0.5, 0.2, 0], omega: [0, -0.3, 0], u: [0, -0.4, 0] }
+          }
+        }));
       } else if (m.type === 'get') {
         sim.send(JSON.stringify({ v: 1, id: m.id, type: 'state', room: m.room, payload: { t: 42, outputs: { theta: 0.5 }, meta: { dt: 0.01 } } }));
       }
@@ -84,6 +95,14 @@ async function main() {
     // 5b. step (lockstep F6) → state correlacionado com inputs ecoados
     const stepSt = await client.step({ u: 1.25 });
     assert(stepSt.t === 1.5 && stepSt.inputs.u === 1.25, 'step resolve com o state do sim (inputs ecoados)');
+
+    // 5c. run (pré-simulação) → state com samples
+    const runSt = await client.run({
+      duration: 10,
+      controller: { expr: '-kp*theta', vars: { kp: 1.5 } }
+    });
+    assert(runSt.samples && runSt.samples.t.length === 3, 'run devolve samples da trajetória');
+    assert(runSt.samples.theta[0] === 0.5, 'samples têm theta inicial');
 
     // 6. onState recebe pushes do sim
     const pushPromise = new Promise((resolve) => {

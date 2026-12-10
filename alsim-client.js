@@ -98,6 +98,20 @@
       return this._request(P.TYPE.STEP, payload);
     }
 
+    /**
+     * Pré-simulação em batch (o AlSim roda `duration` segundos em laço local e
+     * devolve `samples` — trajetória para reproduzir aqui sem RTT por passo).
+     * @param {{duration:number, inputs?:object, controller?:{expr:string, vars?:object}}} opts
+     * @returns {Promise<object>} state payload com samples { t, theta, omega, u }
+     */
+    run(opts) {
+      const o = opts || {};
+      const payload = { duration: o.duration };
+      if (o.inputs && typeof o.inputs === 'object') payload.inputs = o.inputs;
+      if (o.controller && o.controller.expr) payload.controller = o.controller;
+      return this._request(P.TYPE.RUN, payload, (o.timeoutMs || 30000));
+    }
+
     close() {
       this._closed = true;
       clearTimeout(this._connectTimer);
@@ -218,16 +232,17 @@
 
     /**
      * Envia e espera a resposta correlacionada por id.
-     * set/reset ficam na fila se estiver reconectando; get é rejeitado (estado velho não serve).
+     * set/reset ficam na fila se estiver reconectando; get/run/step são rejeitados fora de conexão.
+     * @param {string} timeoutMs opcional (ex.: run com batch longo)
      */
-    _request(type, payload) {
+    _request(type, payload, timeoutMs) {
       const m = P.msg(type, this.room, payload);
       return new Promise((resolve, reject) => {
         if (this._closed) { reject(new Error('client fechado')); return; }
         const timer = setTimeout(() => {
           this._pending.delete(m.id);
           reject(new Error('timeout esperando resposta de ' + type));
-        }, this.opts.replyTimeout || REPLY_TIMEOUT);
+        }, timeoutMs || this.opts.replyTimeout || REPLY_TIMEOUT);
         this._pending.set(m.id, { resolve, reject, timer });
         const raw = JSON.stringify(m);
         if (this._ws && this._welcomed && this._ws.readyState === 1) {

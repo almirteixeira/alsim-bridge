@@ -216,6 +216,88 @@
       return;
     }
 
+    // Pré-simulação (batch): roda `duration` segundos AQUI no navegador, em laço
+    // local (sem RTT por passo), e devolve a trajetória em `samples`.
+    // controller opcional: { expr: '-kp*theta - kd*omega', vars: { kp, kd } }
+    // avaliado a cada passo a partir dos outflags (fecha a malha na pré-sim).
+    if (m.type === P.TYPE.RUN) {
+      const duration = Number(pl.duration);
+      if (!Number.isFinite(duration) || duration <= 0 || duration > 600) {
+        reply(m, P.TYPE.ERROR, { code: 'bad_path', message: 'duration inválida (0 < d ≤ 600 s)' });
+        return;
+      }
+      if (pl.inputs && typeof pl.inputs === 'object') {
+        Object.keys(pl.inputs).forEach((k) => { bridge.inputs[k] = pl.inputs[k]; });
+      }
+      let ctrlFn = null;
+      if (pl.controller && pl.controller.expr) {
+        try {
+          const vars = pl.controller.vars || {};
+          const prelude = Object.keys(vars)
+            .filter((k) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(k))
+            .map((k) => 'const ' + k + '=' + JSON.stringify(Number(vars[k])) + ';')
+            .join('');
+          ctrlFn = new Function('theta', 'omega', 't', 'u',
+            prelude + 'return (' + String(pl.controller.expr).replace(/\^/g, '**') + ');');
+        } catch (e) {
+          reply(m, P.TYPE.ERROR, { code: 'bad_path', message: 'controller.expr inválida: ' + e.message });
+          return;
+        }
+      }
+
+      if (s._running && typeof s.stopRealtime === 'function') s.stopRealtime();
+
+      const dt = (typeof TIME_STEP !== 'undefined' && TIME_STEP > 0) ? TIME_STEP : 0.01;
+      const n = Math.min(Math.ceil(duration / dt), 60000);
+      const stride = Math.max(1, Math.floor(n / 600)); // ≲600 pontos na resposta
+      const samples = { t: [], theta: [], omega: [], u: [] };
+
+      bridge._skipPublish = true;
+      try {
+        for (let i = 0; i < n; i++) {
+          applyInputs(s);
+          if (ctrlFn) {
+            const outs = collectOutputs(s);
+            const theta = outs.theta || 0;
+            const omega = outs.omega || 0;
+            let uu;
+            try {
+              uu = Number(ctrlFn(theta, omega, s.time, bridge.inputs.u || 0));
+            } catch (e) { uu = 0; }
+            if (!Number.isFinite(uu)) uu = 0;
+            bridge.inputs.u = uu;
+            const ib = inflagBlocks(s).find((b) => b.params && b.params.name === 'u');
+            if (ib) ib.outputs[0] = uu;
+          }
+          if (bridge._origStep) bridge._origStep();
+          else s.step();
+          if (i % stride === 0 || i === n - 1) {
+            const outs = collectOutputs(s);
+            samples.t.push(Number(s.time.toFixed(6)));
+            samples.theta.push(Number((outs.theta || 0).toFixed(6)));
+            samples.omega.push(Number((outs.omega || 0).toFixed(6)));
+            samples.u.push(Number((bridge.inputs.u || 0).toFixed(6)));
+          }
+          // devolve o evento ao UI a cada ~200 passos (evita congelar a aba)
+          if (i > 0 && i % 200 === 0) {
+            /* síncrono de propósito: batch curto; yield só se precisar */
+          }
+        }
+      } finally {
+        bridge._skipPublish = false;
+      }
+
+      const payload = P.state(s.time, collectOutputs(s), bridge.inputs, {
+        mode: 'run',
+        duration: duration,
+        steps: n,
+        dt: dt
+      });
+      payload.samples = samples;
+      reply(m, P.TYPE.STATE, payload);
+      return;
+    }
+
     reply(m, P.TYPE.ERROR, { code: 'bad_envelope', message: 'tipo não suportado: ' + m.type });
   }
 
@@ -251,7 +333,8 @@
         console.error('[alsim-bridge] relay recusou hello:', m.payload);
         return;
       }
-      if (m.type === P.TYPE.SET || m.type === P.TYPE.GET || m.type === P.TYPE.RESET || m.type === P.TYPE.STEP) {
+      if (m.type === P.TYPE.SET || m.type === P.TYPE.GET || m.type === P.TYPE.RESET ||
+          m.type === P.TYPE.STEP || m.type === P.TYPE.RUN) {
         handleControlMsg(m);
       }
     };

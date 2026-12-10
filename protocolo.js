@@ -17,6 +17,7 @@
     STATE: 'state',       // sim → (relay → controls): { t, outputs, inputs?, meta? }
     ACK: 'ack',           // sim → control: { ok: true }
     STEP: 'step',         // control → sim (lockstep): { dt?, inputs } → resposta STATE
+    RUN: 'run',           // control → sim: pré-simula { duration, inputs?, controller? } → STATE + samples
     RESET: 'reset',       // control → sim: {}
     ERROR: 'error'        // qualquer: { code, message }
   };

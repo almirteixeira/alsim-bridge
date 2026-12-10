@@ -47,12 +47,18 @@
   <div class="row"><span>Passos</span><b id="st-steps">0</b></div>
 
   <h2>Relógio (controlado aqui)</h2>
-  <label>Velocidade = <b id="lbl-rate">60</b> passos/s</label>
-  <input id="rate" type="range" min="5" max="200" step="5" value="60">
+  <label>Velocidade da <b>reprodução</b> = <b id="lbl-rate">60</b> passos/s</label>
+  <input id="rate" type="range" min="5" max="400" step="5" value="60">
   <label class="check-label" style="display:flex;gap:8px;align-items:center;margin-top:10px">
     <input id="chk-running" type="checkbox" checked style="accent-color:#22c55e">
-    <span>Simulação rodando (este laço dirige o AlSim)</span>
+    <span>Reprodução rodando (dados já pré-simulados)</span>
   </label>
+
+  <h2>Pré-simulação no AlSim</h2>
+  <label>Duração = <b id="lbl-dur">30</b> s</label>
+  <input id="duration" type="range" min="5" max="60" step="5" value="30">
+  <button id="btn-run" disabled>▶ Pré-simular 30 s no AlSim</button>
+  <div class="row"><span>Amostras</span><b id="st-samples">—</b></div>
 
   <h2>Controlador PD &nbsp;u = −kp·θ − kd·ω</h2>
   <label>kp = <b id="lbl-kp">1.5</b></label>
@@ -62,10 +68,9 @@
   <label>Ganho do atuador k (setParam no AlSim) = <b id="lbl-k">1.0</b></label>
   <input id="kgain" type="range" min="0.1" max="3" step="0.1" value="1">
 
-  <button id="btn-reset" disabled>reset() + recomeçar do ângulo inicial</button>
-  <button id="btn-step" class="secondary" disabled>⏭ Avançar 1 passo manual</button>
-  <button id="btn-stop" class="secondary" disabled>u = 0 (só balança)</button>
-  <p class="hint">O laço, o relógio de simulação e o cálculo de u rodam <b>nesta página</b>. O AlSim só executa <code>step()</code> quando esta página manda — sem play.</p>
+  <button id="btn-reset" disabled>reset() no AlSim</button>
+  <button id="btn-step" class="secondary" disabled>⏭ 1 passo ao vivo (lockstep)</button>
+  <p class="hint"><b>Pré-simular</b> roda os N segundos <b>no AlSim em laço local</b> (uma mensagem só) e a página <b>reproduz</b> a trajetória aqui — sem RTT por passo.</p>
 </aside>
 
 <main class="panel">
@@ -95,66 +100,87 @@
   const RELAY = qs.get('relay') || 'ws://127.0.0.1:8787';
 
   let client = null;
-  let sending = true;
-  let stepping = false;   // loop lockstep: esta página dirige o tempo do AlSim
-  let stepTimer = null;
-  let rateHz = 60;        // passos por segundo (tempo de simulação por hora de parede)
-  let wallStart = 0;      // epoch do início do laço (tempo de parede)
-  let steps = 0;
+  let samples = null;      // trajetória pré-simulada { t[], theta[], omega[], u[] }
+  let playIdx = 0;
+  let playing = false;
+  let playTimer = null;
+  let rateHz = 60;         // reprodução: amostras por segundo
   let kp = 1.5, kd = 0.8;
   let t = 0, theta = 0.5, omega = 0, u = 0;
+  let wallStart = 0;
   const hist = [];
 
   const $ = (id) => document.getElementById(id);
-
   function setDot(id, cls) { $(id).className = 'dot' + (cls ? ' ' + cls : ''); }
+  function wallSec() { return wallStart ? (Date.now() - wallStart) / 1000 : 0; }
 
-  function wallSec() {
-    if (!wallStart) return 0;
-    return (Date.now() - wallStart) / 1000;
-  }
-
-  function applyState(s) {
-    t = s.t || 0;
-    theta = (s.outputs && s.outputs.theta) || 0;
-    omega = (s.outputs && s.outputs.omega) || 0;
-    if (typeof s.inputs === 'object' && s.inputs && s.inputs.u !== undefined) u = s.inputs.u;
-    steps++;
+  function showFrame(i) {
+    if (!samples || !samples.t.length) return;
+    const k = Math.max(0, Math.min(i, samples.t.length - 1));
+    playIdx = k;
+    t = samples.t[k];
+    theta = samples.theta[k];
+    omega = samples.omega[k];
+    u = samples.u[k];
     hist.push(theta);
-    if (hist.length > 400) hist.shift();
+    if (hist.length > 600) hist.shift();
+    $('st-steps').textContent = String(k + 1) + ' / ' + samples.t.length;
     render();
   }
 
-  // Loop lockstep: um passo por vez, com o u calculado aqui.
-  // O AlSim só executa o sim.step() — sem precisar de play.
-  function stepLoop() {
-    if (!client || !stepping) return;
-    const uu = sending ? (-kp * theta - kd * omega) : 0;
-    u = uu;
-    const t0 = Date.now();
-    client.step({ u: uu }).then((s) => {
-      applyState(s);
-      // mantém a taxa de passos/s configurada (tempo de simulação ← este relógio)
-      const elapsed = Date.now() - t0;
-      const delay = Math.max(0, Math.round(1000 / rateHz - elapsed));
-      stepTimer = setTimeout(stepLoop, delay);
-    }).catch(() => {
-      stepTimer = setTimeout(stepLoop, 250); // relay caiu — tenta de novo
-    });
+  // Reprodução local da trajetória (sem rede)
+  function playTick() {
+    if (!playing || !samples) return;
+    if (playIdx >= samples.t.length - 1) {
+      // fim da fita — reinicia (loop)
+      playIdx = -1;
+      hist.length = 0;
+    }
+    showFrame(playIdx + 1);
+    const delay = Math.max(1, Math.round(1000 / rateHz));
+    playTimer = setTimeout(playTick, delay);
   }
 
-  function startLoop() {
-    if (stepping) return;
-    stepping = true;
+  function startPlay() {
+    if (playing || !samples) return;
+    playing = true;
     if (!wallStart) wallStart = Date.now();
     $('chk-running').checked = true;
-    stepLoop();
+    playTick();
   }
 
-  function stopLoop() {
-    stepping = false;
+  function stopPlay() {
+    playing = false;
     $('chk-running').checked = false;
-    if (stepTimer) { clearTimeout(stepTimer); stepTimer = null; }
+    if (playTimer) { clearTimeout(playTimer); playTimer = null; }
+  }
+
+  // Pré-simulação: uma mensagem; o AlSim roda N segundos em laço local
+  async function runPresim() {
+    if (!client) return;
+    const duration = Number($('duration').value) || 30;
+    $('btn-run').disabled = true;
+    $('btn-run').textContent = 'Pré-simulando ' + duration + ' s…';
+    stopPlay();
+    try {
+      const s = await client.run({
+        duration: duration,
+        controller: { expr: '-kp*theta - kd*omega', vars: { kp: kp, kd: kd } },
+        timeoutMs: 30000
+      });
+      samples = s.samples;
+      hist.length = 0;
+      playIdx = -1;
+      wallStart = Date.now();
+      $('st-samples').textContent = samples.t.length + ' pts · ' + duration + ' s';
+      showFrame(0);
+      startPlay();
+    } catch (e) {
+      $('st-samples').textContent = 'erro: ' + (e.message || e);
+    } finally {
+      $('btn-run').disabled = false;
+      $('btn-run').textContent = '▶ Pré-simular ' + ($('duration').value || 30) + ' s no AlSim';
+    }
   }
 
   // ---------- conexão ----------
@@ -173,17 +199,12 @@
     $('st-room').textContent = ROOM;
     $('btn-reset').disabled = false;
     $('btn-step').disabled = false;
-    $('btn-stop').disabled = false;
+    $('btn-run').disabled = false;
 
     client.onPeers((p) => {
       setDot('dot-sim', p.sim ? 'on' : 'warn');
       $('st-sim').textContent = p.sim ? 'conectado' : 'ausente';
     });
-
-    // estados empurrados pelo AlSim (se alguém der play lá) só atualizam a tela
-    client.onState((s) => { if (!stepping) applyState(s); });
-
-    startLoop();
   }
 
   // ---------- controles ----------
@@ -193,41 +214,52 @@
     rateHz = +e.target.value;
     $('lbl-rate').textContent = String(rateHz);
   });
+  $('duration').addEventListener('input', (e) => {
+    $('lbl-dur').textContent = e.target.value;
+    $('btn-run').textContent = '▶ Pré-simular ' + e.target.value + ' s no AlSim';
+  });
   $('chk-running').addEventListener('change', (e) => {
-    if (e.target.checked) startLoop();
-    else stopLoop();
+    if (e.target.checked) startPlay();
+    else stopPlay();
   });
   $('kgain').addEventListener('input', (e) => {
     const k = +e.target.value;
     $('lbl-k').textContent = k.toFixed(1);
     if (client) client.setParam('param:gU.k', k).catch(() => {});
   });
+  $('btn-run').addEventListener('click', runPresim);
   $('btn-reset').addEventListener('click', () => {
     if (!client) return;
     client.reset().catch(() => {});
+    samples = null;
     hist.length = 0;
-    theta = 0.5; omega = 0; t = 0; u = 0; steps = 0;
-    wallStart = Date.now();
+    theta = 0.5; omega = 0; t = 0; u = 0;
+    $('st-samples').textContent = '—';
+    $('st-steps').textContent = '0';
+    wallStart = 0;
+    stopPlay();
     render();
-    if (!$('chk-running').checked) startLoop();
   });
   $('btn-step').addEventListener('click', () => {
+    // lockstep ao vivo (sem pré-sim) — para inspeção pontual
     if (!client) return;
-    stopLoop(); // modo manual: um clique = um passo
-    const uu = sending ? (-kp * theta - kd * omega) : 0;
-    client.step({ u: uu }).then(applyState).catch(() => {});
-  });
-  $('btn-stop').addEventListener('click', () => {
-    sending = !sending;
-    $('btn-stop').textContent = sending ? 'u = 0 (só balança)' : 'Retomar PD';
-    if (!sending) u = 0;
+    stopPlay();
+    const uu = -kp * theta - kd * omega;
+    client.step({ u: uu }).then((s) => {
+      t = s.t || 0;
+      theta = (s.outputs && s.outputs.theta) || 0;
+      omega = (s.outputs && s.outputs.omega) || 0;
+      u = (s.inputs && s.inputs.u) || uu;
+      hist.push(theta);
+      if (hist.length > 600) hist.shift();
+      render();
+    }).catch(() => {});
   });
 
   // ---------- desenho ----------
   function render() {
     $('st-t').textContent = t.toFixed(2) + ' s';
     $('st-wall').textContent = wallSec().toFixed(1) + ' s';
-    $('st-steps').textContent = String(steps);
     $('st-theta').textContent = theta.toFixed(3);
     $('st-omega').textContent = omega.toFixed(3);
     $('u-val').textContent = u.toFixed(2);
@@ -261,26 +293,20 @@
     const c = $('pend'), ctx = c.getContext('2d');
     const W = c.width, H = c.height;
     ctx.clearRect(0, 0, W, H);
-    // Pêndulo normal: θ=0 = pendurado para baixo (repouso); modelo -sin(θ)+u
     const cx = W / 2, cy = 42, L = Math.min(230, H - 80);
-    // vertical de referência (para baixo)
     ctx.strokeStyle = '#334155';
     ctx.setLineDash([4, 4]);
     ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(cx, cy + L); ctx.stroke();
     ctx.setLineDash([]);
-    // haste
     const x = cx + Math.sin(theta) * L;
     const y = cy + Math.cos(theta) * L;
     ctx.strokeStyle = '#f8fafc';
     ctx.lineWidth = 4;
     ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(x, y); ctx.stroke();
-    // massa
     ctx.fillStyle = '#fbbf24';
     ctx.beginPath(); ctx.arc(x, y, 14, 0, Math.PI * 2); ctx.fill();
-    // pivô
     ctx.fillStyle = '#94a3b8';
     ctx.beginPath(); ctx.arc(cx, cy, 6, 0, Math.PI * 2); ctx.fill();
-    // seta de torque u
     if (Math.abs(u) > 0.02) {
       const dir = Math.sign(u);
       ctx.strokeStyle = '#f87171';
