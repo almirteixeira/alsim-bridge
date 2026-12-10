@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Controle — Pêndulo Invertido (AlSim remoto)</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; font: 14px/1.5 system-ui, sans-serif;
+    background: #0f172a; color: #e2e8f0;
+    display: grid; grid-template-columns: 280px 1fr 300px; gap: 14px;
+    padding: 14px; min-height: 100vh;
+  }
+  h1 { font-size: 15px; margin: 0 0 10px; color: #93c5fd; font-weight: 600; }
+  h2 { font-size: 12px; margin: 14px 0 6px; color: #64748b; text-transform: uppercase; letter-spacing: .06em; }
+  .panel { background: #1e293b; border: 1px solid #334155; border-radius: 10px; padding: 14px; }
+  .row { display: flex; justify-content: space-between; padding: 3px 0; font-variant-numeric: tabular-nums; }
+  .row b { color: #f1f5f9; font-weight: 600; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #64748b; margin-right: 6px; }
+  .dot.on { background: #22c55e; }
+  .dot.warn { background: #eab308; }
+  label { display: block; margin-top: 10px; color: #94a3b8; font-size: 12px; }
+  input[type=range] { width: 100%; accent-color: #3b82f6; }
+  button {
+    background: #3b82f6; border: 0; color: #fff; border-radius: 8px;
+    padding: 8px 14px; font-weight: 600; cursor: pointer; margin-top: 12px; width: 100%;
+  }
+  button.secondary { background: #475569; }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  canvas { width: 100%; background: #0b1220; border-radius: 8px; border: 1px solid #334155; display: block; }
+  .hint { color: #64748b; font-size: 12px; margin-top: 8px; }
+  .big { font-size: 22px; font-weight: 700; color: #f8fafc; }
+  #u-val { color: #fbbf24; }
+</style>
+</head>
+<body>
+
+<aside class="panel">
+  <h1>Controle do pêndulo</h1>
+  <div class="row"><span><span id="dot-relay" class="dot"></span>Relay</span><b id="st-relay">—</b></div>
+  <div class="row"><span><span id="dot-sim" class="dot"></span>AlSim</span><b id="st-sim">—</b></div>
+  <div class="row"><span>Sala</span><b id="st-room">—</b></div>
+  <div class="row"><span>t (sim)</span><b id="st-t">—</b></div>
+
+  <h2>Controlador PD &nbsp;u = −kp·θ − kd·ω</h2>
+  <label>kp = <b id="lbl-kp">3.0</b></label>
+  <input id="kp" type="range" min="0" max="10" step="0.1" value="3">
+  <label>kd = <b id="lbl-kd">2.0</b></label>
+  <input id="kd" type="range" min="0" max="10" step="0.1" value="2">
+  <label>Ganho do atuador k (setParam no AlSim) = <b id="lbl-k">1.0</b></label>
+  <input id="kgain" type="range" min="0.1" max="3" step="0.1" value="1">
+
+  <button id="btn-reset" disabled>reset() no AlSim</button>
+  <button id="btn-stop" class="secondary" disabled>Parar envio de u</button>
+  <p class="hint">O cálculo de u roda <b>nesta página</b>; a física roda na aba do AlSim.</p>
+</aside>
+
+<main class="panel">
+  <h1>θ (rad) — últimos 3 s</h1>
+  <canvas id="chart" width="640" height="220"></canvas>
+  <div class="row" style="margin-top:10px">
+    <span>θ = <b class="big" id="st-theta">—</b></span>
+    <span>ω = <b class="big" id="st-omega">—</b></span>
+    <span>u = <b class="big" id="u-val">—</b></span>
+  </div>
+  <p class="hint">Se θ divergir, baixe kp/kd ou verifique se o gráfico está rodando no AlSim (play).</p>
+</main>
+
+<aside class="panel">
+  <h1>Pêndulo</h1>
+  <canvas id="pend" width="270" height="340"></canvas>
+  <p class="hint">Estado exibido vem dos outflags <code>theta</code> e <code>omega</code> do AlSim.</p>
+</aside>
+
+<script src="../protocolo.js"></script>
+<script src="../alsim-client.js"></script>
+<script>
+(function () {
+  'use strict';
+  const qs = new URLSearchParams(location.search);
+  const ROOM = qs.get('room') || 'pendulo';
+  const RELAY = qs.get('relay') || 'ws://127.0.0.1:8787';
+
+  let client = null;
+  let sending = true;
+  let kp = 3, kd = 2;
+  let t = 0, theta = 0, omega = 0, u = 0;
+  const hist = [];
+
+  const $ = (id) => document.getElementById(id);
+
+  function setDot(id, cls) { $(id).className = 'dot' + (cls ? ' ' + cls : ''); }
+
+  // ---------- conexão ----------
+  async function connect() {
+    $('st-relay').textContent = 'conectando…';
+    try {
+      client = await AlSimClient.connect(RELAY, ROOM, { timeout: 8000 });
+    } catch (e) {
+      $('st-relay').textContent = 'offline';
+      $('st-relay').title = String(e.message || e);
+      setTimeout(connect, 2000);
+      return;
+    }
+    setDot('dot-relay', 'on');
+    $('st-relay').textContent = 'conectado';
+    $('st-room').textContent = ROOM;
+    $('btn-reset').disabled = false;
+    $('btn-stop').disabled = false;
+
+    client.onPeers((p) => {
+      setDot('dot-sim', p.sim ? 'on' : 'warn');
+      $('st-sim').textContent = p.sim ? 'conectado' : 'ausente';
+    });
+
+    client.onState((s) => {
+      t = s.t || 0;
+      theta = (s.outputs && s.outputs.theta) || 0;
+      omega = (s.outputs && s.outputs.omega) || 0;
+      hist.push(theta);
+      if (hist.length > 300) hist.shift();
+      if (sending) {
+        u = -kp * theta - kd * omega;
+        client.setInputs({ u: u }).catch(() => {});
+      }
+      render();
+    });
+  }
+
+  // ---------- controles ----------
+  $('kp').addEventListener('input', (e) => { kp = +e.target.value; $('lbl-kp').textContent = kp.toFixed(1); });
+  $('kd').addEventListener('input', (e) => { kd = +e.target.value; $('lbl-kd').textContent = kd.toFixed(1); });
+  $('kgain').addEventListener('input', (e) => {
+    const k = +e.target.value;
+    $('lbl-k').textContent = k.toFixed(1);
+    if (client) client.setParam('param:gU.k', k).catch(() => {});
+  });
+  $('btn-reset').addEventListener('click', () => { if (client) client.reset().catch(() => {}); });
+  $('btn-stop').addEventListener('click', () => {
+    sending = !sending;
+    $('btn-stop').textContent = sending ? 'Parar envio de u' : 'Retomar envio de u';
+    if (!sending && client) client.setInputs({ u: 0 }).catch(() => {});
+  });
+
+  // ---------- desenho ----------
+  function render() {
+    $('st-t').textContent = t.toFixed(2) + ' s';
+    $('st-theta').textContent = theta.toFixed(3);
+    $('st-omega').textContent = omega.toFixed(3);
+    $('u-val').textContent = u.toFixed(2);
+    drawChart();
+    drawPend();
+  }
+
+  function drawChart() {
+    const c = $('chart'), ctx = c.getContext('2d');
+    const W = c.width, H = c.height;
+    ctx.clearRect(0, 0, W, H);
+    ctx.strokeStyle = '#1e293b';
+    ctx.beginPath(); ctx.moveTo(0, H / 2); ctx.lineTo(W, H / 2); ctx.stroke();
+    if (hist.length < 2) return;
+    const max = Math.max(0.35, ...hist.map(Math.abs));
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    hist.forEach((v, i) => {
+      const x = (i / (300 - 1)) * W;
+      const y = H / 2 - (v / max) * (H / 2 - 8);
+      i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+    ctx.fillStyle = '#64748b';
+    ctx.font = '11px monospace';
+    ctx.fillText('±' + max.toFixed(2) + ' rad', 6, 14);
+  }
+
+  function drawPend() {
+    const c = $('pend'), ctx = c.getContext('2d');
+    const W = c.width, H = c.height;
+    ctx.clearRect(0, 0, W, H);
+    const cx = W / 2, cy = 50, L = 220;
+    // vertical de referência
+    ctx.strokeStyle = '#334155';
+    ctx.setLineDash([4, 4]);
+    ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(cx, cy + L); ctx.stroke();
+    ctx.setLineDash([]);
+    // haste
+    const x = cx + Math.sin(theta) * L;
+    const y = cy + Math.cos(theta) * L;
+    ctx.strokeStyle = '#f8fafc';
+    ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(x, y); ctx.stroke();
+    // massa
+    ctx.fillStyle = '#fbbf24';
+    ctx.beginPath(); ctx.arc(x, y, 14, 0, Math.PI * 2); ctx.fill();
+    // pivô
+    ctx.fillStyle = '#94a3b8';
+    ctx.beginPath(); ctx.arc(cx, cy, 6, 0, Math.PI * 2); ctx.fill();
+    // seta de torque u
+    if (Math.abs(u) > 0.02) {
+      const dir = Math.sign(u);
+      ctx.strokeStyle = '#f87171';
+      ctx.fillStyle = '#f87171';
+      ctx.lineWidth = 2;
+      const ay = y + 30;
+      ctx.beginPath();
+      ctx.moveTo(x, ay);
+      ctx.lineTo(x + dir * Math.min(60, Math.abs(u) * 25), ay);
+      ctx.stroke();
+      const tip = x + dir * Math.min(60, Math.abs(u) * 25);
+      ctx.beginPath();
+      ctx.moveTo(tip, ay);
+      ctx.lineTo(tip - dir * 8, ay - 5);
+      ctx.lineTo(tip - dir * 8, ay + 5);
+      ctx.fill();
+    }
+  }
+
+  render();
+  connect();
+})();
+</script>
+</body>
+</html>
