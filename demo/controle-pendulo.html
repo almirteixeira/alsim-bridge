@@ -188,15 +188,16 @@
     const c = $('pend'), ctx = c.getContext('2d');
     const W = c.width, H = c.height;
     ctx.clearRect(0, 0, W, H);
-    const cx = W / 2, cy = 50, L = 220;
-    // vertical de referência
+    // Pêndulo INVERTIDO: θ=0 = reto para cima (posição instável do modelo sin(θ)+u)
+    const cx = W / 2, cy = H - 36, L = Math.min(200, H - 70);
+    // vertical de referência (para cima)
     ctx.strokeStyle = '#334155';
     ctx.setLineDash([4, 4]);
-    ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(cx, cy + L); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(cx, cy - L); ctx.stroke();
     ctx.setLineDash([]);
     // haste
     const x = cx + Math.sin(theta) * L;
-    const y = cy + Math.cos(theta) * L;
+    const y = cy - Math.cos(theta) * L;
     ctx.strokeStyle = '#f8fafc';
     ctx.lineWidth = 4;
     ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(x, y); ctx.stroke();
