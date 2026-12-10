@@ -15,24 +15,25 @@ O processamento da simulação **nunca sai do navegador** — o relay só roteia
 ## Rodar a demo (pêndulo invertido)
 
 ```bash
-# terminal 1 — relay (também serve estes scripts em /bridge/)
+# terminal 1 — relay
 cd ../alsim-relay && npm install && npm start          # ws://127.0.0.1:8787
 
 # terminal 2 — AlSim
-cd .. && cd alsim && python -m http.server 8000        # abra http://localhost:8000/?room=demo123
+cd .. && cd alsim && python -m http.server 8000        # abra http://localhost:8000/
 
 # terminal 3 — página de controle (outra origem)
 python -m http.server 5500                             # na raiz deste repo
-# abra http://localhost:5500/demo/controle-pendulo.html?room=demo123
+# abra http://localhost:5500/demo/controle-pendulo.html?room=<sala>
 ```
 
-Na aba do AlSim: **Importar** `demo/pendulo-graph.json` (botão de importar do AlSim),
-dê **play** na simulação. O badge verde "API · sala demo123 · conectado" aparece no
-canto superior direito. Na página de controle, mova os sliders kp/kd — o pêndulo
-deve se estabilizar.
+**Configuração no AlSim (aba de plugins):** Configurações (Ctrl+H) → 🧩 Plugins →
+habilitar **AlSim Relay**, informar URL do relay e a **sala** (deixe vazio para
+gerar uma) → **Salvar** (a página recarrega e o badge verde aparece no canto).
+Na aba do AlSim: **Importar** `demo/pendulo-graph.json`, dê **play**. Na página de
+controle use a mesma `?room=`. Movendo kp/kd, o pêndulo estabiliza.
 
-> O AlSim só carrega o bridge quando a URL tem `?room=<id>` (loader no `index.html`).
-> Sem relay rodando, o AlSim funciona normalmente (os scripts falham em silêncio).
+> O botão **⏭ Avançar 1 passo (lockstep)** pausa o tempo real do AlSim e executa
+> um `sim.step()` por clique — o controlador assume o comando do tempo.
 
 ## Testes
 
@@ -46,12 +47,19 @@ node test/client-test.js    # alsim-client contra o relay real (exige ../alsim-r
 - [x] F2 — `alsim-client.js`
 - [x] F3 — `alsim-bridge.js`
 - [x] F4 — demo `controle-pendulo.html` + `pendulo-graph.json`
+- [x] F6 — modo lockstep (`client.step` + handler STEP com auto-pause)
 - [ ] F5 — sanitização avançada de payload
-- [ ] F6 — modo lockstep (`step`)
 
-## Modos de operação (ambos no escopo)
+## Modos de operação (ambos disponíveis)
 
-- **Assíncrono (F3, atual):** AlSim roda normal; bridge publica `state` por tick e
-  aceita `set` a qualquer momento.
-- **Lockstep (F6):** o controlador dirige o tempo via `step` (mesmo contrato do
-  `exportController()` do AlSim).
+- **Assíncrono:** AlSim roda normal; bridge publica `state` por tick e aceita
+  `set` a qualquer momento.
+- **Lockstep:** `client.step(inputs)` executa um passo por chamada e devolve o
+  estado; o primeiro step pausa o tempo real do AlSim (controlador dirige o tempo).
+
+## Integração como plugin do AlSim
+
+Os scripts `protocolo.js`/`alsim-bridge.js` deste repo são **vendorizados** em
+`alsim/assets/plugins/relay-bridge/` (o plugin carrega de lá, sem depender do
+relay para os scripts). **Ao atualizar este repo, recopie os dois arquivos** para
+a pasta do plugin.
