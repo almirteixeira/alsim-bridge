@@ -86,6 +86,18 @@
       return this._request(P.TYPE.RESET, {});
     }
 
+    /**
+     * Modo lockstep (F6): executa UM passo de simulação no AlSim e resolve com
+     * o estado resultante { t, outputs, inputs }. Auto-pausa o tempo real lá.
+     * @param {object} [inputs] valores das inflag para este passo (ex.: { u: 0.7 })
+     * @returns {Promise<object>} payload do state
+     */
+    step(inputs) {
+      const payload = {};
+      if (inputs && typeof inputs === 'object') payload.inputs = inputs;
+      return this._request(P.TYPE.STEP, payload);
+    }
+
     close() {
       this._closed = true;
       clearTimeout(this._connectTimer);

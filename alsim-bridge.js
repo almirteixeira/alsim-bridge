@@ -1,7 +1,9 @@
 // alsim-bridge.js — plugin que roda NA PÁGINA do AlSim: expõe o simulador como API
 // via alsim-relay. Processamento continua no navegador; o relay só roteia.
 // Requer protocolo.js carregado antes (window.AlSimProtocol).
-// Ativa só com ?room=<id> na URL da página do AlSim.
+// Config (ordem): window.AlSimRelayBridgeConfig (aba Plugins das configurações)
+//                 → ?room=/?hz= na URL (fallback de teste) → inativo sem sala.
+// Modos: assíncrono (publica state por tick) e lockstep (STEP dirige o tempo).
 (function () {
   'use strict';
   if (window.__alsimBridgeLoaded) return;
@@ -10,16 +12,22 @@
   const P = window.AlSimProtocol;
   if (!P) { console.warn('[alsim-bridge] protocolo.js não carregado — bridge inativo'); return; }
 
+  const cfg = window.AlSimRelayBridgeConfig || {};
   const params = new URLSearchParams(location.search);
-  const ROOM = params.get('room');
-  if (!ROOM) return; // dorme sem room (§4.2: só ativa com ?room=)
+  const ROOM = String(cfg.room || params.get('room') || '').trim();
+  if (!ROOM) return; // dorme sem sala (plugin desabilitado / sem config)
 
-  // URL do relay: da própria tag <script src="http://host:porta/bridge/alsim-bridge.js">
-  const cur = document.currentScript;
-  let relayOrigin = 'http://127.0.0.1:8787';
-  try { if (cur && cur.src) relayOrigin = new URL(cur.src).origin; } catch (e) {}
+  // URL do relay: config do plugin → da tag <script src> → padrão local
+  let relayOrigin = String(cfg.relayUrl || '').replace(/\/+$/, '');
+  if (!relayOrigin) {
+    relayOrigin = 'http://127.0.0.1:8787';
+    const cur = document.currentScript;
+    try { if (cur && cur.src) relayOrigin = new URL(cur.src).origin; } catch (e) {}
+  }
   const WS_URL = relayOrigin.replace(/^http/, 'ws');
-  const HZ = Number(params.get('hz')) || 0; // 0 = publica a cada tick
+  // 0 = publica a cada tick (com gap mínimo de 5 ms contra rajadas do runBatch)
+  const HZ = Number(cfg.hz != null ? cfg.hz : params.get('hz')) || 0;
+  const MIN_PUB_GAP_MS = 5;
 
   const bridge = {
     ws: null,
@@ -28,7 +36,9 @@
     attempt: 0,
     inputs: {},          // inflag name -> último valor (ZOH)
     _lastPub: 0,
-    _patched: false
+    _patched: false,
+    _origStep: null,
+    _skipPublish: false
   };
 
   // ---------- badge ----------
@@ -97,12 +107,11 @@
 
   function publish(force) {
     const s = getSim();
-    if (!s || !bridge.welcomed) return;
-    if (HZ > 0 && !force) {
-      const now = Date.now();
-      if (now - bridge._lastPub < 1000 / HZ) return;
-      bridge._lastPub = now;
-    }
+    if (!s || !bridge.welcomed || bridge._skipPublish) return;
+    const now = Date.now();
+    // gap mínimo mesmo com HZ=0: evita rajada de mensagens no runBatch
+    if (now - bridge._lastPub < (HZ > 0 ? 1000 / HZ : MIN_PUB_GAP_MS)) return;
+    bridge._lastPub = now;
     send(P.msg(P.TYPE.STATE, ROOM, P.state(s.time, collectOutputs(s), bridge.inputs)));
   }
 
@@ -184,6 +193,27 @@
       return;
     }
 
+    // Lockstep (F6): o controlador dirige o tempo — um STEP = um sim.step().
+    // Se o tempo real estiver rodando, o primeiro STEP assume o controle (auto-pause).
+    if (m.type === P.TYPE.STEP) {
+      if (pl.inputs && typeof pl.inputs === 'object') {
+        Object.keys(pl.inputs).forEach(k => {
+          bridge.inputs[k] = pl.inputs[k];
+        });
+      }
+      applyInputs(s);
+      if (s._running && typeof s.stopRealtime === 'function') s.stopRealtime();
+      bridge._skipPublish = true;
+      try {
+        if (bridge._origStep) bridge._origStep();
+        else s.step();
+      } finally {
+        bridge._skipPublish = false;
+      }
+      reply(m, P.TYPE.STATE, P.state(s.time, collectOutputs(s), bridge.inputs));
+      return;
+    }
+
     reply(m, P.TYPE.ERROR, { code: 'bad_envelope', message: 'tipo não suportado: ' + m.type });
   }
 
@@ -248,6 +278,7 @@
     if (!s || bridge._patched) return !!s;
     bridge._patched = true;
     const orig = s.step.bind(s);
+    bridge._origStep = orig;
     s.step = function () {
       applyInputs(s);
       orig();

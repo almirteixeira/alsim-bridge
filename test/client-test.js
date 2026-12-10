@@ -49,6 +49,12 @@ async function main() {
         sim.send(JSON.stringify({ v: 1, id: 'w0', type: 'welcome', room: m.room, payload: { peers: { sim: true, controls: 0 } } }));
       } else if (m.type === 'set' || m.type === 'reset') {
         sim.send(JSON.stringify({ v: 1, id: m.id, type: 'ack', room: m.room, payload: { ok: true, echoed: m.payload } }));
+      } else if (m.type === 'step') {
+        // lockstep: responde com state correlacionado (F6)
+        sim.send(JSON.stringify({
+          v: 1, id: m.id, type: 'state', room: m.room,
+          payload: { t: 1.5, outputs: { theta: 0.3 }, inputs: (m.payload && m.payload.inputs) || {} }
+        }));
       } else if (m.type === 'get') {
         sim.send(JSON.stringify({ v: 1, id: m.id, type: 'state', room: m.room, payload: { t: 42, outputs: { theta: 0.5 }, meta: { dt: 0.01 } } }));
       }
@@ -74,6 +80,10 @@ async function main() {
     // 5. reset → ack
     const ack3 = await client.reset();
     assert(ack3.ok === true, 'reset resolve com ack');
+
+    // 5b. step (lockstep F6) → state correlacionado com inputs ecoados
+    const stepSt = await client.step({ u: 1.25 });
+    assert(stepSt.t === 1.5 && stepSt.inputs.u === 1.25, 'step resolve com o state do sim (inputs ecoados)');
 
     // 6. onState recebe pushes do sim
     const pushPromise = new Promise((resolve) => {

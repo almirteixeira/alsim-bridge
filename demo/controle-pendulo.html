@@ -53,6 +53,7 @@
   <input id="kgain" type="range" min="0.1" max="3" step="0.1" value="1">
 
   <button id="btn-reset" disabled>reset() no AlSim</button>
+  <button id="btn-step" class="secondary" disabled>⏭ Avançar 1 passo (lockstep)</button>
   <button id="btn-stop" class="secondary" disabled>Parar envio de u</button>
   <p class="hint">O cálculo de u roda <b>nesta página</b>; a física roda na aba do AlSim.</p>
 </aside>
@@ -108,6 +109,7 @@
     $('st-relay').textContent = 'conectado';
     $('st-room').textContent = ROOM;
     $('btn-reset').disabled = false;
+    $('btn-step').disabled = false;
     $('btn-stop').disabled = false;
 
     client.onPeers((p) => {
@@ -138,6 +140,12 @@
     if (client) client.setParam('param:gU.k', k).catch(() => {});
   });
   $('btn-reset').addEventListener('click', () => { if (client) client.reset().catch(() => {}); });
+  $('btn-step').addEventListener('click', () => {
+    if (!client) return;
+    // lockstep: envia u junto no passo; o bridge auto-pausa o tempo real do AlSim
+    const uu = sending ? (-kp * theta - kd * omega) : 0;
+    client.step({ u: uu }).catch(() => {});
+  });
   $('btn-stop').addEventListener('click', () => {
     sending = !sending;
     $('btn-stop').textContent = sending ? 'Parar envio de u' : 'Retomar envio de u';
